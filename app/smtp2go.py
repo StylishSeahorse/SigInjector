@@ -10,31 +10,19 @@ Setup:
   3. Verify your sender domain in SMTP2GO dashboard
 """
 
-import os
 import json
 import logging
 from typing import Optional
-from datetime import datetime
 
-import aiosmtplib
 import httpx
 from sqlalchemy.orm import Session
 
-from app.models import SendLog, SendStatus
+from app.config import settings
+from app.models import SendLog, SendStatus, User
 from app.rule_engine import resolve_signature, get_user_data
 from app.template_engine import render_signature
 
 logger = logging.getLogger("sigforge.send")
-
-# SMTP2GO API configuration
-SMTP2GO_API_KEY = os.environ.get("SMTP2GO_API_KEY", "")
-SMTP2GO_API_URL = os.environ.get(
-    "SMTP2GO_API_URL",
-    "https://api.smtp2go.com/v3/email/send"  # global endpoint; use region-specific in prod
-)
-
-# Default sender (override per-request or via env)
-DEFAULT_FROM_EMAIL = os.environ.get("SIGFORGE_DEFAULT_FROM", "")
 
 
 async def send_with_signature(
@@ -70,12 +58,8 @@ async def send_with_signature(
     """
     # --- Step 1: Resolve signature ---
     template, rule = resolve_signature(db, from_email)
-    user_data = get_user_data(
-        db.query(__import__("app.models", fromlist=["User"]).User)
-          .filter(__import__("app.models", fromlist=["User"]).User.email == from_email.lower())
-          .first(),
-        from_email
-    )
+    sender_user = db.query(User).filter(User.email == from_email.lower()).first()
+    user_data = get_user_data(sender_user, from_email)
 
     # --- Step 2: Render signature ---
     if template:
@@ -88,8 +72,8 @@ async def send_with_signature(
 
     # --- Step 3: Build SMTP2GO payload ---
     payload = {
-        "api_key": SMTP2GO_API_KEY,
-        "sender": from_email or DEFAULT_FROM_EMAIL,
+        "api_key": settings.smtp2go_api_key,
+        "sender": from_email or settings.default_from_email,
         "to": to_emails,
         "subject": subject,
         "html_body": signed_body,
@@ -113,7 +97,7 @@ async def send_with_signature(
 
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(SMTP2GO_API_URL, json=payload)
+            response = await client.post(settings.smtp2go_api_url, json=payload)
             response_data = response.json()
 
         if response.status_code == 200 and response_data.get("data", {}).get("message_id"):
@@ -164,8 +148,8 @@ def send_via_smtp(
     from email.mime.multipart import MIMEMultipart
     from email.mime.text import MIMEText
 
-    smtp_user = os.environ.get("SMTP2GO_SMTP_USER", "")
-    smtp_pass = os.environ.get("SMTP2GO_SMTP_PASS", "")
+    smtp_user = settings.smtp2go_smtp_user
+    smtp_pass = settings.smtp2go_smtp_pass
 
     msg = MIMEMultipart("alternative")
     msg["From"] = from_email
